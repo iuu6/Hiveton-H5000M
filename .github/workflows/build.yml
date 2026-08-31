@@ -1,0 +1,370 @@
+name: Build Hiveton H5000M
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 16 * * 5'  # 每周六北京时间 00:00（周五 16:00 UTC）
+  workflow_dispatch:
+    inputs:
+      runner_type:
+        description: '运行器类型（github-hosted 默认；free 账户被锁时选 self-hosted 跑自己的机器）'
+        required: false
+        default: github-hosted
+        type: choice
+        options:
+          - github-hosted
+          - self-hosted
+      self_hosted_labels:
+        description: '自托管 runner 标签（逗号分隔；仅 runner_type=self-hosted 时生效，默认 linux,x64,h5000m）'
+        required: false
+        default: 'linux,x64,h5000m'
+        type: string
+      enable_nikki:
+        description: '启用 Nikki'
+        required: false
+        default: true
+        type: boolean
+      enable_upnp:
+        description: '启用 UPnP'
+        required: false
+        default: true
+        type: boolean
+      enable_mosdns:
+        description: '启用 MosDNS'
+        required: false
+        default: true
+        type: boolean
+      enable_dockerman:
+        description: '启用 DockerMan'
+        required: false
+        default: false
+        type: boolean
+      enable_wireguard:
+        description: '启用 WireGuard（wireguard-tools + kmod-wireguard + LuCI 网络协议）'
+        required: false
+        default: true
+        type: boolean
+      enable_dufs:
+        description: '启用 dufs（Rust 静态文件服务器 + LuCI 面板；首次编译需构建 Rust host 工具链，耗时较长）'
+        required: false
+        default: true
+        type: boolean
+      enable_ipsec:
+        description: '启用 IPsec（strongSwan + luci-app-ipsec-vpnd，IKEv1 PSK/Xauth VPN 服务端）'
+        required: false
+        default: true
+        type: boolean
+      enable_original_modem:
+        description: '启用原版 Modem（luci-app-modem + ModemManager，支持 Quectel RG501Q-EU/RM5xxQ 等 QMI 5G 模块）。与 QModem 互斥——启用 QModem 时会被自动禁用。'
+        required: false
+        default: false
+        type: boolean
+      enable_qmodem:
+        description: '启用 QModem (FUjr/QModem，Quectel/Fibocom/MEIG/SIMCOM 5G modem LuCI 面板)。与原版 modem 互斥。'
+        required: false
+        default: true
+        type: boolean
+      enable_qmodem_next:
+        description: 'QModem 新版 JS LuCI (luci-app-qmodem-next)。默认启用；与 lua 版互斥。'
+        required: false
+        default: true
+        type: boolean
+      enable_qmodem_lua:
+        description: 'QModem 经典 Lua LuCI (luci-app-qmodem)。与 qmodem-next 互斥。'
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: '上传 Release（默认 true；PR 触发时始终跳过）'
+        required: false
+        default: true
+        type: boolean
+      run_config_coverage:
+        description: '先运行覆盖性配置测试'
+        required: false
+        default: false
+        type: boolean
+      coverage_profile_set:
+        description: '覆盖性配置测试范围'
+        required: false
+        default: quick
+        type: choice
+        options:
+          - quick
+          - full
+      full_build_smoke_profile:
+        description: '额外完整编译冒烟 profile（留空则不跑）'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  REPO_URL: https://github.com/padavanonly/immortalwrt-mt798x-24.10
+  REPO_BRANCH: mt798x-mt799x-6.6-mtwifi
+  CONFIG_URL: https://raw.githubusercontent.com/padavanonly/immortalwrt-mt798x-6.6/refs/heads/mt798x-mt799x-6.6-mtwifi/defconfig/mt7987_mt7992.config
+  SOURCE_DIR: immortalwrt
+  TZ: Asia/Shanghai
+  GOPROXY: https://goproxy.cn,https://proxy.golang.org,direct
+  GOSUMDB: sum.golang.google.cn
+  DOWNLOAD_MIRROR: "https://mirrors.tuna.tsinghua.edu.cn/openwrt/sources;https://mirrors.ustc.edu.cn/openwrt/sources;https://mirrors.bfsu.edu.cn/openwrt/sources"
+  GITHUB_PROXY_PREFIXES: "https://ghfast.top/ https://gh-proxy.com/ https://gh.llkk.cc/"
+
+jobs:
+  # ─── 覆盖性配置测试（与固件编译并行，不阻塞最终 Release）─────────────────
+  config-coverage:
+    # runs-on 不允许引用顶层 env，直接在这里内联 fromJSON 表达式
+    runs-on: ${{ fromJSON(format('["{0}"]', github.event.inputs.runner_type == 'self-hosted' && github.event.inputs.self_hosted_labels || 'ubuntu-24.04')) }}
+    timeout-minutes: 60
+    if: github.event.inputs.run_config_coverage == true
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 解析功能开关
+        id: features
+        shell: bash
+        run: |
+          set -euo pipefail
+          declare -A scheduled_defaults=(
+            [enable_nikki]=true [enable_upnp]=true [enable_mosdns]=true [enable_dockerman]=false
+            [enable_wireguard]=true [enable_dufs]=true [enable_ipsec]=true
+            [enable_original_modem]=false [enable_qmodem]=true [enable_qmodem_next]=true [enable_qmodem_lua]=false
+            [run_config_coverage]=false [coverage_profile_set]=quick [full_build_smoke_profile]=''
+          )
+          declare -A manual=(
+            [enable_nikki]='${{ github.event.inputs.enable_nikki }}'
+            [enable_upnp]='${{ github.event.inputs.enable_upnp }}'
+            [enable_mosdns]='${{ github.event.inputs.enable_mosdns }}'
+            [enable_dockerman]='${{ github.event.inputs.enable_dockerman }}'
+            [enable_wireguard]='${{ github.event.inputs.enable_wireguard }}'
+            [enable_dufs]='${{ github.event.inputs.enable_dufs }}'
+            [enable_ipsec]='${{ github.event.inputs.enable_ipsec }}'
+            [enable_original_modem]='${{ github.event.inputs.enable_original_modem }}'
+            [enable_qmodem]='${{ github.event.inputs.enable_qmodem }}'
+            [enable_qmodem_next]='${{ github.event.inputs.enable_qmodem_next }}'
+            [enable_qmodem_lua]='${{ github.event.inputs.enable_qmodem_lua }}'
+            [run_config_coverage]='${{ github.event.inputs.run_config_coverage }}'
+            [coverage_profile_set]='${{ github.event.inputs.coverage_profile_set }}'
+            [full_build_smoke_profile]='${{ github.event.inputs.full_build_smoke_profile }}'
+          )
+          for k in "${!scheduled_defaults[@]}"; do
+            v="${scheduled_defaults[$k]}"
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${manual[$k]:-}" ]; then
+              v="${manual[$k]}"
+            fi
+            echo "$k=$v" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: 安装编译依赖（仅 github-hosted 跑；自托管需预装依赖）
+        if: github.event.inputs.runner_type != 'self-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git ccache python3 libncurses5-dev libssl-dev libgmp3-dev \
+            libmbedtls-dev zlib1g-dev autoconf automake libtool patch make gcc g++ gawk \
+            gettext unzip file wget curl rsync zstd golang-go rustc cargo 2>&1 | tail -3
+
+      - name: 恢复构建缓存（加速重复检查）
+        uses: actions/cache@v4
+        with:
+          path: |
+            immortalwrt-coverage/dl
+            immortalwrt-coverage/staging_dir/host
+            immortalwrt-coverage/build_dir/host
+          key: ${{ runner.os }}-coverage-${{ env.REPO_BRANCH }}-${{ hashFiles('feeds.conf.default', 'h5000m.extra.config', 'patches/**', 'scripts/local-build.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-coverage-${{ env.REPO_BRANCH }}-
+
+      - name: 覆盖性配置测试
+        env:
+          PROFILE_SET: ${{ steps.features.outputs.coverage_profile_set || 'quick' }}
+          FULL_BUILD_PROFILE: ${{ steps.features.outputs.full_build_smoke_profile || '' }}
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/ccache:$PATH"
+          export THREADS="$(nproc)"
+          bash scripts/coverage-test.sh "$PROFILE_SET"
+
+  # ─── 固件编译（与 coverage 并行）──────────────────────────────────────
+  build:
+    # runs-on 不允许引用顶层 env，直接在这里内联 fromJSON 表达式
+    runs-on: ${{ fromJSON(format('["{0}"]', github.event.inputs.runner_type == 'self-hosted' && github.event.inputs.self_hosted_labels || 'ubuntu-24.04')) }}
+    timeout-minutes: 600
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 解析功能开关
+        id: features
+        shell: bash
+        run: |
+          set -euo pipefail
+          declare -A defaults=(
+            [enable_nikki]=true [enable_upnp]=true [enable_mosdns]=true [enable_dockerman]=false
+            [enable_wireguard]=true [enable_dufs]=true [enable_ipsec]=true
+            [enable_original_modem]=false [enable_qmodem]=true [enable_qmodem_next]=true [enable_qmodem_lua]=false
+            [publish_release]=true
+          )
+          declare -A inputs=(
+            [enable_nikki]='${{ github.event.inputs.enable_nikki }}'
+            [enable_upnp]='${{ github.event.inputs.enable_upnp }}'
+            [enable_mosdns]='${{ github.event.inputs.enable_mosdns }}'
+            [enable_dockerman]='${{ github.event.inputs.enable_dockerman }}'
+            [enable_wireguard]='${{ github.event.inputs.enable_wireguard }}'
+            [enable_dufs]='${{ github.event.inputs.enable_dufs }}'
+            [enable_ipsec]='${{ github.event.inputs.enable_ipsec }}'
+            [enable_original_modem]='${{ github.event.inputs.enable_original_modem }}'
+            [enable_qmodem]='${{ github.event.inputs.enable_qmodem }}'
+            [enable_qmodem_next]='${{ github.event.inputs.enable_qmodem_next }}'
+            [enable_qmodem_lua]='${{ github.event.inputs.enable_qmodem_lua }}'
+            [publish_release]='${{ github.event.inputs.publish_release }}'
+          )
+          for k in "${!defaults[@]}"; do
+            v="${defaults[$k]}"
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${inputs[$k]:-}" ]; then
+              v="${inputs[$k]}"
+            fi
+            echo "$k=$v" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: 释放磁盘空间（仅 github-hosted 跑）
+        if: github.event.inputs.runner_type != 'self-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "🧹 释放磁盘空间..."
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /etc/mysql /etc/php \
+            /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache /usr/local/.ghcup \
+            /usr/local/graalvm /imagegeneration /usr/local/share \
+            /var/cache/apt/archives/* 2>/dev/null || true
+          sudo apt-get -y purge azure-cli* ghc* zulu* hhvm* llvm* firefox* \
+            google* dotnet* aspnetcore* powershell* openjdk* adoptopenjdk* mysql* php* \
+            mongodb* snap* 2>/dev/null || true
+          sudo apt-get -y autoremove --purge
+          sudo apt-get -y clean
+          df -h /
+
+      - name: 安装编译依赖（仅 github-hosted 跑；自托管需预装依赖）
+        if: github.event.inputs.runner_type != 'self-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo timedatectl set-timezone "$TZ" || true
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk \
+            gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool \
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev \
+            libltdl-dev libmbedtls-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev \
+            libpython3-dev libreadline-dev libssl-dev libtool lld llvm lrzsz mkisofs msmtp \
+            nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply \
+            python3-pyelftools python3-setuptools qemu-utils re2c rsync scons squashfs-tools \
+            subversion swig texinfo uglifyjs unzip upx-ucl vim wget xmlto xxd zlib1g-dev \
+            rustc cargo golang-go zstd file 2>&1 | tail -3
+
+      - name: 设置 ccache（编译加速）
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: immortalwrt-h5000m-${{ env.REPO_BRANCH }}
+          max-size: 8G
+          save: true
+
+      - name: 恢复构建缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.SOURCE_DIR }}/dl
+            ${{ env.SOURCE_DIR }}/staging_dir/host
+            ${{ env.SOURCE_DIR }}/build_dir/host
+          key: ${{ runner.os }}-build-${{ env.REPO_BRANCH }}-${{ hashFiles('feeds.conf.default', 'h5000m.extra.config', 'patches/**', 'scripts/local-build.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-build-${{ env.REPO_BRANCH }}-
+
+      - name: 编译固件
+        shell: bash
+        env:
+          ENABLE_NIKKI: ${{ steps.features.outputs.enable_nikki }}
+          ENABLE_UPNP: ${{ steps.features.outputs.enable_upnp }}
+          ENABLE_MOSDNS: ${{ steps.features.outputs.enable_mosdns }}
+          ENABLE_DOCKERMAN: ${{ steps.features.outputs.enable_dockerman }}
+          ENABLE_WIREGUARD: ${{ steps.features.outputs.enable_wireguard }}
+          ENABLE_DUFS: ${{ steps.features.outputs.enable_dufs }}
+          ENABLE_IPSEC: ${{ steps.features.outputs.enable_ipsec }}
+          ENABLE_ORIGINAL_MODEM: ${{ steps.features.outputs.enable_original_modem }}
+          ENABLE_QMODEM: ${{ steps.features.outputs.enable_qmodem }}
+          ENABLE_QMODEM_NEXT: ${{ steps.features.outputs.enable_qmodem_next }}
+          ENABLE_QMODEM_LUA: ${{ steps.features.outputs.enable_qmodem_lua }}
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/ccache:$PATH"
+          export THREADS="$(nproc)"
+          echo "🔨 调用 scripts/local-build.sh (${THREADS} threads)..."
+          bash scripts/local-build.sh
+
+      - name: 校验产物
+        id: artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -d artifacts ] || [ -z "$(ls -A artifacts 2>/dev/null)" ]; then
+            echo "❌ 未找到任何产物"
+            exit 1
+          fi
+          ls -lh artifacts/
+          echo "build_time=$(date '+%Y-%m-%d %H:%M:%S %Z')" >> "$GITHUB_OUTPUT"
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ImmortalWrt-H5000M-${{ github.run_number }}
+          path: artifacts/
+          retention-days: 30
+
+      - name: 创建 GitHub Release
+        if: steps.features.outputs.publish_release == 'true' && github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: ImmortalWrt H5000M Latest
+          body: |
+            🎉 **ImmortalWrt H5000M 固件已构建完成**
+
+            📅 构建时间: ${{ steps.artifacts.outputs.build_time }}
+            🔗 运行: [#${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            📦 源码: `${{ env.REPO_URL }}` @ `${{ env.REPO_BRANCH }}`
+
+            **⚙️ 启用的功能:**
+            - Nikki:       ${{ steps.features.outputs.enable_nikki }}
+            - UPnP:        ${{ steps.features.outputs.enable_upnp }}
+            - MosDNS:      ${{ steps.features.outputs.enable_mosdns }}
+            - DockerMan:   ${{ steps.features.outputs.enable_dockerman }}
+            - WireGuard:   ${{ steps.features.outputs.enable_wireguard }}
+            - dufs:        ${{ steps.features.outputs.enable_dufs }}
+            - IPsec:       ${{ steps.features.outputs.enable_ipsec }}
+            - 原版 Modem:  ${{ steps.features.outputs.enable_original_modem }}
+            - QModem:      ${{ steps.features.outputs.enable_qmodem }}
+              - QModem-Next: ${{ steps.features.outputs.enable_qmodem_next }}
+              - QModem-Lua:  ${{ steps.features.outputs.enable_qmodem_lua }}
+          prerelease: false
+          make_latest: true
+          overwrite_files: true
+          files: artifacts/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
