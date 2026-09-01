@@ -126,7 +126,7 @@ jobs:
     # runs-on 不允许引用顶层 env，直接在这里内联 fromJSON 表达式
     runs-on: ${{ fromJSON(format('["{0}"]', github.event.inputs.runner_type == 'self-hosted' && github.event.inputs.self_hosted_labels || 'ubuntu-24.04')) }}
     timeout-minutes: 60
-    if: github.event.inputs.run_config_coverage == true
+    if: github.event.inputs.run_config_coverage == 'true'
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
