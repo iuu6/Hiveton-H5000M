@@ -832,18 +832,10 @@ install_golang_feed() {
   rm -rf tmp/.packageinfo tmp/info/.packageinfo* tmp/.config-package.in 2>/dev/null || true
 }
 
-install_custom_uci_defaults() {
-  local dest_dir="$ROOT_DIR/$SOURCE_DIR/files/etc/uci-defaults"
-  mkdir -p "$dest_dir"
-  cp "$ROOT_DIR/scripts/99-custom.sh" "$dest_dir/99-custom.sh"
-  chmod +x "$dest_dir/99-custom.sh"
-}
-
 apply_package_fixes() {
   log "Applying package fixes"
   cd "$ROOT_DIR/$SOURCE_DIR"
 
-  install_custom_uci_defaults
   patch_mtk_wifi_utility_rbus_for_h5000m
   patch_mtwifi_apcli_bssid_budget
   verify_mtwifi_patch
@@ -1874,6 +1866,10 @@ EOF
   # the .config symbol.
   verify_enabled_pkg "turboacc-mtk LuCI" "luci-app-turboacc-mtk" true
   verify_enabled_pkg "Airpifanctrl LuCI" "luci-app-Airpifanctrl" true
+  verify_enabled_pkg "nlbwmon" "nlbwmon" true
+  verify_enabled_pkg "nlbwmon LuCI" "luci-app-nlbwmon" true
+  verify_enabled_pkg "nlbwmon zh-cn" "luci-i18n-nlbwmon-zh-cn" true
+  verify_enabled_pkg "nlbwmon conntrack netlink" "kmod-nf-conntrack-netlink" true
   verify_enabled_pkg "kmod-mediatek_hnat" "kmod-mediatek_hnat" true
   verify_config_symbol "H5000M USE_RFKILL dependency" "CONFIG_USE_RFKILL=y"
   verify_enabled_pkg "H5000M blkid dependency" "blkid" true

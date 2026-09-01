@@ -10,7 +10,7 @@
 
 | 项目 | 值 |
 | --- | --- |
-| 默认地址 | `192.168.1.1` / `immortalwrt.lan` |
+| 默认地址 | `192.168.6.1` / `immortalwrt.lan` |
 | 用户名 | `root` |
 | 密码 | `admin` |
 
@@ -28,12 +28,9 @@
 │   └── mtk-hnat-local-dest.patch      # MTK HNAT 本地地址不卸载补丁（修复 WiFi 访问后台）
 └── scripts/
     ├── local-build.sh    # CI 唯一的构建入口（GitHub Actions 直接调用）
-    ├── 99-custom.sh      # 固件首次启动脚本，强制 LAN 地址为 192.168.1.1
     ├── coverage-test.sh  # 覆盖性配置测试
     └── check-deps.sh     # 依赖自检脚本
 ```
-
-> 上游 `mt798x-mt799x-6.6-mtwifi` 分支把默认 LAN 地址改成了 `192.168.6.1`（而非 OpenWrt 通用默认的 `192.168.1.1`）。`apply_package_fixes()` 阶段会把 `scripts/99-custom.sh` 复制进源码树的 `files/etc/uci-defaults/99-custom.sh`（OpenWrt 构建系统会自动把顶层 `files/` 目录覆盖进固件根文件系统），固件首次启动时执行该脚本把 LAN 地址强制改回 `192.168.1.1`，不依赖上游默认值。
 
 ---
 
@@ -150,6 +147,8 @@ Actions → Run workflow → `runner_type` 选 `self-hosted`（默认 `linux,x64
 
 插件源码修复：启用 Nikki 时会在 feed 更新失败/缺失后补拉 `nikkinikki-org/OpenWrt-nikki`，并校验 `nikki` / `mihomo-meta`；启用 QModem 时会在 feed 更新失败/缺失后补拉 `FUjr/QModem`，并对其 Makefile 中引用的、immortalwrt-24.10 里不存在的 Qualcomm MHI/NSS 依赖（`kmod-mhi-wwan*`、`kmod-qca-nss-drv`）做剥离，避免 feeds install 阶段刷屏 WARNING。`luci-app-turboacc-mtk`（MTK HNAT / SFE / Shortcut-FE LuCI 面板）与 `luci-app-Airpifanctrl` 不在所用 feeds 中（immortalwrt 24.10 luci 与 immortalwrt-mt798x-24.10 上游分支都未携带），脚本会从 `hanwckf/immortalwrt-mt798x` 与 `padavanonly/immortalwrt-mt798x-6.6` 仓库拉取后拷贝到 `package/mtk/applications/` 下，并加上 verify 校验，避免 `.config` 静默丢失。
 
+流量统计：老版本常见的 `luci-app-wrtbwmon` 已经从 ImmortalWrt/OpenWrt 官方 feed 里彻底移除（`packages`/`luci` 两个源全量搜索均未命中），本仓库改用官方 feed 里现役维护的 `nlbwmon`（`net/nlbwmon` + `applications/luci-app-nlbwmon`）常驻开启，走 netlink 读取内核已有的 conntrack 字节计数器统计每台设备的上传/下载流量，LuCI 面板在「状态」分类下按 MAC/主机名展示图表化的日/周/月统计。显式声明了 `libubox`/`libnl-tiny`/`zlib`/`kmod-nf-conntrack-netlink` 这几个 DEPENDS 并加了 `verify_enabled_pkg` 校验，防止上游 base.config 把某个依赖静默关掉导致面板装了但用不了。
+
 UPnP 修复：`luci-app-upnp` 依赖虚拟包 `miniupnpd`，fw4 构建中显式选择 `miniupnpd-nftables` 与 `rpcd-mod-ucode`，避免 `defconfig` 将 `luci-app-upnp` 自动关闭。若上游源码引用 `libcrypt-compat` 但当前 feeds 未定义该包，构建脚本会补一个 glibc 条件下的兼容包定义，避免包扫描阶段刷屏 warning。
 
 WireGuard / dufs / IPsec：三者均来自 `feeds.conf.default` 里已经配置好的官方 `packages` / `luci` feed（immortalwrt/packages、immortalwrt/luci），不需要额外的 `src-git` 源，也不需要像 Nikki/QModem 那样手动补拉。`wireguard-tools` + `kmod-wireguard` 直接来自 OpenWrt 源码树（内核 6.6 原生支持 WireGuard，`CONFIG_PACKAGE_kmod-wireguard=y` 即可开启），`luci-proto-wireguard` 提供在「网络 → 接口」里新建 WireGuard 接口的 LuCI 支持。dufs 是 Rust 编写的静态文件服务器（`net/dufs`），依赖 OpenWrt buildroot 自带的 `rust/host` 工具链编译，**首次构建会显著拉长编译时间**（Rust host 工具链本身编译较慢，其后 ccache 可复用）。IPsec 选用 `luci-app-ipsec-vpnd`（IKEv1 PSK/Xauth 服务端）而非更底层的 `luci-app-strongswan-swanctl`，因为前者有完整的 LuCI 表单和 zh-cn 翻译，配置门槛更低；同时显式开启内核 `kmod-ipsec` / `kmod-ipsec4` / `kmod-ipsec6`，保证走内核 XFRM 路径而非纯用户态处理，转发性能更好。
@@ -162,12 +161,12 @@ IPv6 基础设施：上游 `mt7987_mt7992.config` 默认开启了 `IPV6=y` 但�
 
 MTK HNAT / 网络加速：MT798x 默认启用 `kmod-mediatek_hnat`（硬件 NAT offload），`mtk_hnat_nf_hook` 在 `NF_INET_PRE_ROUTING @ NF_IP_PRI_MANGLE-1` 与 `NF_INET_PRE_ROUTING @ NF_IP_PRI_FIRST+1` 等多个优先级点向 netfilter 注册 hook，在命中硬件流表时调用 `dev_queue_xmit` 直接转发，避免 fw4 / nftables 介入。
 
-**本仓库已内置修复**：`patches/mtk-hnat-local-dest.patch` 在 `is_ppe_support_type()`（IPv4/IPv6/bridge 三个 pre-routing hook 的公共入口）里加入"目的地址是本地地址（`RTN_LOCAL`）就不卸载"的判断。这样发往路由器自身 IP（192.168.1.1）的流永远不会被 HNAT 变成 LAN→WAN 硬件捷径，而是正常走 INPUT 链。转发型 LAN↔WAN 流量不受影响（其目的地址不是 `RTN_LOCAL`）。`local-build.sh` 在 `apply_package_fixes` 阶段幂等应用并校验该补丁。
+**本仓库已内置修复**：`patches/mtk-hnat-local-dest.patch` 在 `is_ppe_support_type()`（IPv4/IPv6/bridge 三个 pre-routing hook 的公共入口）里加入"目的地址是本地地址（`RTN_LOCAL`）就不卸载"的判断。这样发往路由器自身 IP（192.168.6.1）的流永远不会被 HNAT 变成 LAN→WAN 硬件捷径，而是正常走 INPUT 链。转发型 LAN↔WAN 流量不受影响（其目的地址不是 `RTN_LOCAL`）。`local-build.sh` 在 `apply_package_fixes` 阶段幂等应用并校验该补丁。
 
 修复前的问题表现：
 
-- **从 LAN（插线）访问路由器后台**（192.168.1.1）：包被识别为本地 INPUT，HNAT hook 返回 NF_ACCEPT，流走 INPUT 链。正常工作。
-- **从 WiFi 客户端访问路由器后台**（192.168.1.1）：HNAT 为该流（5 元组）生成 hardware shortcut 后，后续包被 `do_hnat_ge_to_ext()` → `dev_queue_xmit()` 直接转走，跳过 INPUT 链。表现是 `curl http://192.168.1.1/` 超时/拒接、浏览器白页，同时无线客户端侧的网络加速也可能把本地流量误卸载导致无线网络异常。
+- **从 LAN（插线）访问路由器后台**（192.168.6.1）：包被识别为本地 INPUT，HNAT hook 返回 NF_ACCEPT，流走 INPUT 链。正常工作。
+- **从 WiFi 客户端访问路由器后台**（192.168.6.1）：HNAT 为该流（5 元组）生成 hardware shortcut 后，后续包被 `do_hnat_ge_to_ext()` → `dev_queue_xmit()` 直接转走，跳过 INPUT 链。表现是 `curl http://192.168.6.1/` 超时/拒接、浏览器白页，同时无线客户端侧的网络加速也可能把本地流量误卸载导致无线网络异常。
 
 `luci-app-turboacc-mtk` 面板中的"软件流卸载" / "HNAT"开关实际控制 UCI 选项转 sysfs 写入（`/sys/kernel/debug/hnat/`）。若刷入的是未带本补丁的旧固件，临时规避方式：路由器后台 → 网络 → Turbo ACC → 取消启用 **Software flow offloading**（Shortcut-FE）和 **Hardware NAT** → "Apply"；或运行 `echo 0 > /sys/kernel/debug/hnat/hooks` 临时挂起 HNAT hook。
 
