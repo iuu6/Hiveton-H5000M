@@ -13,7 +13,7 @@ GIT_TIMEOUT="${GIT_TIMEOUT:-1800}"
 FEEDS_TIMEOUT="${FEEDS_TIMEOUT:-3600}"
 CONFIG_TIMEOUT="${CONFIG_TIMEOUT:-1800}"
 DOWNLOAD_TIMEOUT="${DOWNLOAD_TIMEOUT:-7200}"
-TOOLCHAIN_TIMEOUT="${TOOLCHAIN_TIMEOUT:-7200}"
+TOOLCHAIN_TIMEOUT="${TOOLCHAIN_TIMEOUT:-28800}"
 COMPILE_TIMEOUT="${COMPILE_TIMEOUT:-28800}"
 V2DAT_TIMEOUT="${V2DAT_TIMEOUT:-3600}"
 GOPROXY="${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct}"
@@ -162,6 +162,13 @@ WRAPPER
         ;;
     esac
   fi
+}
+
+enable_ccache() {
+  export PATH="/usr/lib/ccache:$PATH"
+  export CCACHE_DIR="${CCACHE_DIR:-$ROOT_DIR/$SOURCE_DIR/build_dir/ccache}"
+  export CCACHE_SIZE="${CCACHE_SIZE:-10G}"
+  mkdir -p "$CCACHE_DIR"
 }
 
 is_true() {
@@ -2008,10 +2015,7 @@ compile_firmware() {
   log "Compiling firmware with ${THREADS} threads"
   cd "$ROOT_DIR/$SOURCE_DIR"
   sanitize_path
-  export PATH="/usr/lib/ccache:$PATH"
-  export CCACHE_DIR="${CCACHE_DIR:-$ROOT_DIR/$SOURCE_DIR/build_dir/ccache}"
-  export CCACHE_SIZE="${CCACHE_SIZE:-10G}"
-  mkdir -p "$CCACHE_DIR"
+  enable_ccache
 
   log "Cleaning Go module cache before Go package builds"
   clean_go_mod_cache
@@ -2096,6 +2100,7 @@ main() {
   configure_build
   is_true "$PREPARE_ONLY" && { log "Prepare-only requested; stopping before downloads/build"; exit 0; }
   is_true "$CONFIG_ONLY" && { log "Config-only requested; stopping before downloads/build"; exit 0; }
+  enable_ccache
   prefetch_and_toolchain
   compile_firmware
   collect_artifacts
