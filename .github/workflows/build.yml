@@ -375,3 +375,52 @@ jobs:
           files: artifacts/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 创建历史 Release（每次构建独立 tag，供保留历史版本）
+        if: steps.features.outputs.publish_release == 'true' && github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: ImmortalWrt H5000M Build #${{ github.run_number }}
+          body: |
+            📅 构建时间: ${{ steps.artifacts.outputs.build_time }}
+            🔗 运行: [#${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            📦 源码: `${{ env.REPO_URL }}` @ `${{ env.REPO_BRANCH }}`
+
+            **⚙️ 启用的功能:**
+            - Nikki:       ${{ steps.features.outputs.enable_nikki }}
+            - UPnP:        ${{ steps.features.outputs.enable_upnp }}
+            - MosDNS:      ${{ steps.features.outputs.enable_mosdns }}
+            - DockerMan:   ${{ steps.features.outputs.enable_dockerman }}
+            - WireGuard:   ${{ steps.features.outputs.enable_wireguard }}
+            - dufs:        ${{ steps.features.outputs.enable_dufs }}
+            - IPsec:       ${{ steps.features.outputs.enable_ipsec }}
+            - 原版 Modem:  ${{ steps.features.outputs.enable_original_modem }}
+            - QModem:      ${{ steps.features.outputs.enable_qmodem }}
+              - QModem-Next: ${{ steps.features.outputs.enable_qmodem_next }}
+              - QModem-Lua:  ${{ steps.features.outputs.enable_qmodem_lua }}
+            - lucky:       ${{ steps.features.outputs.enable_lucky }}
+          prerelease: false
+          make_latest: false
+          files: artifacts/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 清理历史 Release（仅保留最近 12 个 build-* 版本，latest 不受影响）
+        if: steps.features.outputs.publish_release == 'true' && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          KEEP=12
+          mapfile -t stale_tags < <(
+            gh release list --repo "${{ github.repository }}" --limit 200 \
+              --json tagName,createdAt \
+              --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[].tagName' \
+              | tail -n "+$((KEEP + 1))"
+          )
+          for tag in "${stale_tags[@]}"; do
+            echo "🗑️ 删除历史 Release: $tag"
+            gh release delete "$tag" --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          done
