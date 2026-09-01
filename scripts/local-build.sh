@@ -166,8 +166,11 @@ WRAPPER
 
 enable_ccache() {
   export PATH="/usr/lib/ccache:$PATH"
-  export CCACHE_DIR="${CCACHE_DIR:-$ROOT_DIR/$SOURCE_DIR/build_dir/ccache}"
-  export CCACHE_SIZE="${CCACHE_SIZE:-10G}"
+  # Must match the directory hendrikmuhs/ccache-action restores/saves
+  # ($GITHUB_WORKSPACE/.ccache, i.e. $ROOT_DIR/.ccache) — otherwise the
+  # compiler writes objects to a path that is never persisted by the
+  # workflow's cache step and ccache silently starts cold on every run.
+  export CCACHE_DIR="${CCACHE_DIR:-$ROOT_DIR/.ccache}"
   mkdir -p "$CCACHE_DIR"
 }
 
