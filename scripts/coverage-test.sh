@@ -66,6 +66,7 @@ base_env=(
   ENABLE_QMODEM=true
   ENABLE_QMODEM_NEXT=true
   ENABLE_QMODEM_LUA=false
+  ENABLE_LUCKY=true
 )
 
 run_static_checks() {
@@ -114,7 +115,7 @@ run_named_profile() {
     minimal)
       run_profile minimal "$mode" \
         ENABLE_NIKKI=false ENABLE_UPNP=false ENABLE_MOSDNS=false ENABLE_QMODEM=false \
-        ENABLE_WIREGUARD=false ENABLE_DUFS=false ENABLE_IPSEC=false
+        ENABLE_WIREGUARD=false ENABLE_DUFS=false ENABLE_IPSEC=false ENABLE_LUCKY=false
       ;;
     mosdns-only)
       run_profile mosdns-only "$mode" \
@@ -139,7 +140,7 @@ run_named_profile() {
     all-compatible)
       run_profile all-compatible "$mode" \
         ENABLE_NIKKI=true ENABLE_UPNP=true ENABLE_MOSDNS=true ENABLE_DOCKERMAN=true \
-        ENABLE_WIREGUARD=true ENABLE_DUFS=true ENABLE_IPSEC=true \
+        ENABLE_WIREGUARD=true ENABLE_DUFS=true ENABLE_IPSEC=true ENABLE_LUCKY=true \
         ENABLE_ORIGINAL_MODEM=false ENABLE_QMODEM=true ENABLE_QMODEM_NEXT=true ENABLE_QMODEM_LUA=false
       ;;
     vpn-extras)

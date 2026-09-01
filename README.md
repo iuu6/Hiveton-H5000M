@@ -54,21 +54,13 @@
 | `enable_qmodem` | `true` | QModem（FUjr/QModem，Quectel/Fibocom/MEIG/SIMCOM 5G modem LuCI 面板）。与原版 modem **互斥** |
 | `enable_qmodem_next` | `true` | QModem 新版 JS LuCI (`luci-app-qmodem-next`)。与 `enable_qmodem_lua` 互斥——默认启用新版 |
 | `enable_qmodem_lua` | `false` | QModem 经典 Lua LuCI (`luci-app-qmodem`)。与 `enable_qmodem_next` 互斥 |
+| `enable_lucky` | `true` | lucky（`gdy666/lucky`：端口转发/反向代理/DDNS/IPv4 STUN 内网穿透 + LuCI 面板）。第三方 feed，`lucky` 本体是预编译二进制（非源码编译，`PKG_HASH:=skip` 无校验和锁定）。不像官方 feed 的包，这个没法以后 `opkg install` 装——不编进去的话以后想用得重新编译+刷机，所以默认开启（体积成本几乎为零） |
 
-对应到本地环境变量（`scripts/local-build.sh` 直接读取）：`ENABLE_NIKKI` / `ENABLE_UPNP` / `ENABLE_MOSDNS` / `ENABLE_DOCKERMAN` / `ENABLE_WIREGUARD` / `ENABLE_DUFS` / `ENABLE_IPSEC` / `ENABLE_ORIGINAL_MODEM` / `ENABLE_QMODEM` / `ENABLE_QMODEM_NEXT` / `ENABLE_QMODEM_LUA`。
+对应到本地环境变量（`scripts/local-build.sh` 直接读取）：`ENABLE_NIKKI` / `ENABLE_UPNP` / `ENABLE_MOSDNS` / `ENABLE_DOCKERMAN` / `ENABLE_WIREGUARD` / `ENABLE_DUFS` / `ENABLE_IPSEC` / `ENABLE_LUCKY` / `ENABLE_ORIGINAL_MODEM` / `ENABLE_QMODEM` / `ENABLE_QMODEM_NEXT` / `ENABLE_QMODEM_LUA`。
 
 ### 固件升级
 
 本仓库不集成 Attended Sysupgrade（该功能需要自建 ASU 服务器才能识别本仓库的自定义插件组合，对个人 fork 不划算）。升级固件的方式：去 [Releases](https://github.com/iuu6/Hiveton-H5000M/releases) 手动下载最新 `.bin`，然后在 LuCI「系统 → 备份/升级 → 刷写新固件镜像」页面上传该文件刷入即可——这是 LuCI 自带能力，无需额外插件。
-
-### 下载优化变量
-
-| 变量 | 默认 | 说明 |
-| --- | --- | --- |
-| `GOPROXY` | `https://goproxy.cn,https://proxy.golang.org,direct` | Go 模块代理，覆盖 MosDNS / Nikki 的 Go 依赖下载 |
-| `GOSUMDB` | `sum.golang.google.cn` | Go 校验数据库，避免 `sum.golang.org` 网络不可达 |
-| `DOWNLOAD_MIRROR` | 清华/中科大/北外 OpenWrt sources | 传给 OpenWrt `scripts/download.pl` 的源码镜像列表 |
-| `GITHUB_PROXY_PREFIXES` | `ghfast` / `gh-proxy` / `gh.llkk` | GitHub clone/raw 失败后的代理前缀回退，原始 URL 总是优先尝试 |
 
 ---
 
@@ -161,6 +153,8 @@ Actions → Run workflow → `runner_type` 选 `self-hosted`（默认 `linux,x64
 UPnP 修复：`luci-app-upnp` 依赖虚拟包 `miniupnpd`，fw4 构建中显式选择 `miniupnpd-nftables` 与 `rpcd-mod-ucode`，避免 `defconfig` 将 `luci-app-upnp` 自动关闭。若上游源码引用 `libcrypt-compat` 但当前 feeds 未定义该包，构建脚本会补一个 glibc 条件下的兼容包定义，避免包扫描阶段刷屏 warning。
 
 WireGuard / dufs / IPsec：三者均来自 `feeds.conf.default` 里已经配置好的官方 `packages` / `luci` feed（immortalwrt/packages、immortalwrt/luci），不需要额外的 `src-git` 源，也不需要像 Nikki/QModem 那样手动补拉。`wireguard-tools` + `kmod-wireguard` 直接来自 OpenWrt 源码树（内核 6.6 原生支持 WireGuard，`CONFIG_PACKAGE_kmod-wireguard=y` 即可开启），`luci-proto-wireguard` 提供在「网络 → 接口」里新建 WireGuard 接口的 LuCI 支持。dufs 是 Rust 编写的静态文件服务器（`net/dufs`），依赖 OpenWrt buildroot 自带的 `rust/host` 工具链编译，**首次构建会显著拉长编译时间**（Rust host 工具链本身编译较慢，其后 ccache 可复用）。IPsec 选用 `luci-app-ipsec-vpnd`（IKEv1 PSK/Xauth 服务端）而非更底层的 `luci-app-strongswan-swanctl`，因为前者有完整的 LuCI 表单和 zh-cn 翻译，配置门槛更低；同时显式开启内核 `kmod-ipsec` / `kmod-ipsec4` / `kmod-ipsec6`，保证走内核 XFRM 路径而非纯用户态处理，转发性能更好。
+
+lucky（默认开启，`ENABLE_LUCKY=false` 关闭）：端口转发/反向代理/DDNS/IPv4 STUN 内网穿透 + LuCI 面板，来自 `gdy666/luci-app-lucky` 第三方 `src-git` feed（不在 immortalwrt 官方 feed 里，接入方式跟 Nikki/QModem 一样，`ENABLE_LUCKY=false` 时脚本会把这个 feed 从 `feeds.conf.default` 里剔除并清理已拉取的目录）。不像官方 feed 的包能靠 `opkg install` 后装，这类自定义 feed 的包只能在编译时选中，所以默认开启——反正就是下载一个几 MB 的预编译二进制，不用编译，成本很低。DDNS/WOL 这类跟原生 `luci-app-ddns`/`etherwake` 重叠的功能没有额外意义，lucky 的价值主要在没有公网 IP、需要端口转发/内网穿透的场景。**注意**：`lucky` 这个包本身是从 GitHub Release 下载预编译的按架构区分的二进制（本仓库用的是 arm64），不是从源码编译，且 `PKG_HASH:=skip` 没有校验和锁定——上游源码是公开的（Go，GPL-3.0），但打包方式选择了预编译二进制而非源码编译，属于信任 GitHub Release 内容不被篡改的模式，跟之前移除的 AdGuardHome 是同一套路数。
 
 Modem 二选一：`ENABLE_ORIGINAL_MODEM` 与 `ENABLE_QMODEM` 互斥，由 `resolve_modem_stack()` 在 `local-build.sh` 启动早期强制仲裁（同时开启时自动关闭原版 modem，并打印告警）。原版 modem 走上游 `luci-app-modem` + `modemmanager` + `libqmi`，底层驱动来自 immortalwrt feeds 的 `quectel-qmi-wwan` / `fibocom-qmi-wwan`；QModem 走 `FUjr/QModem` 自带的 `kmod-qmi_wwan_{q,f,s}` 驱动，覆盖 Quectel RG501Q-EU / RM5xxQ、Fibocom FM350、MEIG SLM320、SIMCom SIM8200 等更广的 5G 模块型号（USB qmi/gobinet/ecm/mbim/rndis/ncm + PCIe qmi/gobinet/mbim）。两者的内核模块同名（`qmi_wwan_q.ko` 等），因此不能同时加载，`enable_modem_stack_config()` 只会为当前生效的一路声明依赖。QModem 默认使用新版纯 JS LuCI（`luci-app-qmodem-next`），可通过 `ENABLE_QMODEM_LUA=true ENABLE_QMODEM_NEXT=false` 切换回经典 Lua 版。`coverage-test.sh` 提供 `original-modem`、`qmodem`、`qmodem-lua` 三个 profile 分别验证。
 

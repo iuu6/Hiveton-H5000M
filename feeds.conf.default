@@ -13,3 +13,9 @@ src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git;main
 # / RM5xxQ / Fibocom FM350 / MEIG SLM320 / SIMCom SIM8200 5G modems.
 # Pulled in by enable_modem_stack_config() when ENABLE_QMODEM=true.
 src-git qmodem https://github.com/FUjr/QModem.git;main
+
+# lucky (gdy666/lucky) — port forwarding / reverse proxy / DDNS / IPv4 STUN
+# NAT traversal with a LuCI panel. The lucky package downloads a prebuilt
+# per-arch binary from GitHub Releases rather than compiling from source.
+# Pulled in when ENABLE_LUCKY=true.
+src-git lucky https://github.com/gdy666/luci-app-lucky.git;main

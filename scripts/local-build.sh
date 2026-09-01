@@ -16,13 +16,6 @@ DOWNLOAD_TIMEOUT="${DOWNLOAD_TIMEOUT:-7200}"
 TOOLCHAIN_TIMEOUT="${TOOLCHAIN_TIMEOUT:-28800}"
 COMPILE_TIMEOUT="${COMPILE_TIMEOUT:-28800}"
 V2DAT_TIMEOUT="${V2DAT_TIMEOUT:-3600}"
-GOPROXY="${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct}"
-GOSUMDB="${GOSUMDB:-sum.golang.google.cn}"
-DOWNLOAD_MIRROR="${DOWNLOAD_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/openwrt/sources;https://mirrors.ustc.edu.cn/openwrt/sources;https://mirrors.bfsu.edu.cn/openwrt/sources}"
-GITHUB_PROXY_PREFIXES="${GITHUB_PROXY_PREFIXES:-https://ghfast.top/ https://gh-proxy.com/ https://gh.llkk.cc/}"
-export GOPROXY
-export GOSUMDB
-export DOWNLOAD_MIRROR
 export MAKEFLAGS="-j${THREADS}"
 
 ENABLE_NIKKI="${ENABLE_NIKKI:-true}"
@@ -53,6 +46,13 @@ ENABLE_ORIGINAL_MODEM="${ENABLE_ORIGINAL_MODEM:-false}"
 ENABLE_QMODEM="${ENABLE_QMODEM:-true}"
 ENABLE_QMODEM_NEXT="${ENABLE_QMODEM_NEXT:-true}"
 ENABLE_QMODEM_LUA="${ENABLE_QMODEM_LUA:-false}"
+
+# lucky (gdy666/lucky) — port forwarding / reverse proxy / DDNS / IPv4 STUN
+# NAT traversal, with a LuCI panel. On by default: it's just a small
+# prebuilt binary (no source compile, near-zero build-time cost), and unlike
+# official-feed packages it can't be opkg-installed later — leaving it out
+# now means a full rebuild+reflash to add it, so default it in.
+ENABLE_LUCKY="${ENABLE_LUCKY:-true}"
 
 INSTALL_DEPS=false
 PREPARE_ONLY="${PREPARE_ONLY:-false}"
@@ -228,56 +228,34 @@ run_with_timeout() {
   echo "$label completed in ${elapsed}s"
 }
 
-github_url_candidates() {
-  local url="$1"
-  printf '%s\n' "$url"
-  case "$url" in
-    https://github.com/*|https://raw.githubusercontent.com/*)
-      local prefix
-      for prefix in $GITHUB_PROXY_PREFIXES; do
-        [ -n "$prefix" ] || continue
-        printf '%s\n' "${prefix%/}/${url}"
-      done
-      ;;
-  esac
-}
-
 git_clone_retry() {
   local url="$1"
   local branch="$2"
   local dest="$3"
   local depth="${4:-1}"
-  local candidate args=()
+  local args=()
 
   [ -n "$branch" ] && args+=(-b "$branch")
   [ "$depth" != "0" ] && args+=(--depth="$depth")
 
   rm -rf "$dest"
-  while IFS= read -r candidate; do
-    [ -n "$candidate" ] || continue
-    log "Cloning $(basename "$url") from $candidate"
-    if run_with_timeout "$GIT_TIMEOUT" "git clone $(basename "$url")" git clone "${args[@]}" "$candidate" "$dest"; then
-      return 0
-    fi
-    rm -rf "$dest"
-  done < <(github_url_candidates "$url")
-
+  log "Cloning $(basename "$url")"
+  if run_with_timeout "$GIT_TIMEOUT" "git clone $(basename "$url")" git clone "${args[@]}" "$url" "$dest"; then
+    return 0
+  fi
+  rm -rf "$dest"
   return 1
 }
 
 curl_fetch_retry() {
   local url="$1"
   local output="$2"
-  local candidate
 
   rm -f "$output"
-  while IFS= read -r candidate; do
-    [ -n "$candidate" ] || continue
-    if curl -fsSL "$candidate" -o "$output"; then
-      return 0
-    fi
-    rm -f "$output"
-  done < <(github_url_candidates "$url")
+  if curl -fsSL "$url" -o "$output"; then
+    return 0
+  fi
+  rm -f "$output"
 
   return 1
 }
@@ -366,9 +344,7 @@ Original Modem=${ENABLE_ORIGINAL_MODEM}
 QModem=${ENABLE_QMODEM}
 QModem-Next=${ENABLE_QMODEM_NEXT}
 QModem-Lua=${ENABLE_QMODEM_LUA}
-GOPROXY=${GOPROXY}
-GOSUMDB=${GOSUMDB}
-DOWNLOAD_MIRROR=${DOWNLOAD_MIRROR}
+Lucky=${ENABLE_LUCKY}
 EOF
 }
 
@@ -437,10 +413,14 @@ prepare_feeds() {
   if ! is_true "$ENABLE_QMODEM"; then
     sed -i '/src-git qmodem/d; /qmodem/d' feeds.conf.default
   fi
+  if ! is_true "$ENABLE_LUCKY"; then
+    sed -i '/src-git lucky/d; /lucky/d' feeds.conf.default
+  fi
 
   rm -rf tmp/.config* tmp/.packageinfo tmp/.targetinfo tmp/info tmp/.feeds* 2>/dev/null || true
   ! is_true "$ENABLE_NIKKI" && rm -rf feeds/nikki* package/feeds/nikki 2>/dev/null || true
   ! is_true "$ENABLE_QMODEM" && rm -rf feeds/qmodem* package/feeds/qmodem 2>/dev/null || true
+  ! is_true "$ENABLE_LUCKY" && rm -rf feeds/lucky* package/feeds/lucky 2>/dev/null || true
   # NOTE: feeds/*.tmp (per-feed .packageinfo / .targetinfo caches) is NOT
   # removed here when SKIP_FEEDS_UPDATE=true. Removing them would force the
   # later `./scripts/feeds install -f <pkg>` to fail with "No feed for
@@ -465,6 +445,10 @@ prepare_feeds() {
     if is_true "$ENABLE_QMODEM" && [ ! -d "feeds/qmodem" ]; then
       mkdir -p feeds
       git_clone_retry "https://github.com/FUjr/QModem.git" "main" "feeds/qmodem" 1 || log "WARNING: unable to fetch QModem feed; luci-app-qmodem(-next) and supporting qmodem packages will not be available"
+    fi
+    if is_true "$ENABLE_LUCKY" && [ ! -d "feeds/lucky" ]; then
+      mkdir -p feeds
+      git_clone_retry "https://github.com/gdy666/luci-app-lucky.git" "main" "feeds/lucky" 1 || log "WARNING: unable to fetch lucky feed; luci-app-lucky will be missing"
     fi
   else
     # Some feeds (e.g. nikki) may have local modifications that block git merge.
@@ -493,6 +477,10 @@ prepare_feeds() {
   if is_true "$ENABLE_QMODEM" && [ ! -d "feeds/qmodem" ]; then
     mkdir -p feeds
     git_clone_retry "https://github.com/FUjr/QModem.git" "main" "feeds/qmodem" 1 || log "WARNING: unable to fetch QModem feed; luci-app-qmodem(-next) and supporting qmodem packages will not be available"
+  fi
+  if is_true "$ENABLE_LUCKY" && [ ! -d "feeds/lucky" ]; then
+    mkdir -p feeds
+    git_clone_retry "https://github.com/gdy666/luci-app-lucky.git" "main" "feeds/lucky" 1 || log "WARNING: unable to fetch lucky feed; luci-app-lucky will be missing"
   fi
   # QModem upstream references kmod-mhi-wwan / kmod-mhi-wwan-ctrl /
   # kmod-mhi-wwan-mbim / kmod-mhi-pci-generic / kmod-qca-nss-drv, none of
@@ -603,7 +591,7 @@ patch_v2ray_geodata_downloads() {
   awk '
     /^define Build\/Compile$/ {
       print "define Build/Compile"
-      print "\t( cd $(PKG_BUILD_DIR); rm -f geoip.dat geosite.dat; download_dat() { output=\"$$$$1\"; shift; for url in \"$$$$@\"; do [ -n \"$$$$url\" ] || continue; curl -fL --retry 5 --retry-delay 2 --connect-timeout 20 \"$$$$url\" -o \"$$$$output.tmp\" && [ -s \"$$$$output.tmp\" ] && mv \"$$$$output.tmp\" \"$$$$output\" && return 0; rm -f \"$$$$output.tmp\"; done; echo \"Unable to download $$$$output\" >&2; return 1; }; download_dat geoip.dat $(GEOIP_URL) https://ghfast.top/$(GEOIP_URL) https://gh-proxy.com/$(GEOIP_URL) https://gh.llkk.cc/$(GEOIP_URL); download_dat geosite.dat $(GEOSITE_URL) https://ghfast.top/$(GEOSITE_URL) https://gh-proxy.com/$(GEOSITE_URL) https://gh.llkk.cc/$(GEOSITE_URL); [ -s geoip.dat ] && [ -s geosite.dat ]; )"
+      print "\t( cd $(PKG_BUILD_DIR); rm -f geoip.dat geosite.dat; download_dat() { output=\"$$$$1\"; shift; for url in \"$$$$@\"; do [ -n \"$$$$url\" ] || continue; curl -fL --retry 5 --retry-delay 2 --connect-timeout 20 \"$$$$url\" -o \"$$$$output.tmp\" && [ -s \"$$$$output.tmp\" ] && mv \"$$$$output.tmp\" \"$$$$output\" && return 0; rm -f \"$$$$output.tmp\"; done; echo \"Unable to download $$$$output\" >&2; return 1; }; download_dat geoip.dat $(GEOIP_URL); download_dat geosite.dat $(GEOSITE_URL); [ -s geoip.dat ] && [ -s geosite.dat ]; )"
       print "endef"
       collecting=1
       next
@@ -1040,6 +1028,11 @@ export MIHOMO_TCP_KEEPALIVE="1"\
     require_package_file "MosDNS LuCI" "package/mosdns/luci-app-mosdns/Makefile"
     require_package_file "MosDNS core" "package/mosdns/mosdns/Makefile"
     require_package_file "MosDNS v2ray geodata" "package/v2ray-geodata/Makefile"
+  fi
+
+  if is_true "$ENABLE_LUCKY"; then
+    feed_install_pkg lucky
+    feed_install_pkg luci-app-lucky
   fi
 
   rm -rf tmp/.config* tmp/.packageinfo tmp/info/.packageinfo* 2>/dev/null || true
@@ -1753,6 +1746,16 @@ EOF
     disabled_pkgs+=("strongswan" "strongswan-minimal" "strongswan-mod-xauth-generic" "strongswan-mod-kernel-libipsec" "luci-app-ipsec-vpnd" "luci-i18n-ipsec-vpnd-zh-cn" "kmod-ipsec" "kmod-ipsec4" "kmod-ipsec6")
   fi
 
+  if is_true "$ENABLE_LUCKY"; then
+    cat >> .config <<'EOF'
+CONFIG_PACKAGE_lucky=y
+CONFIG_PACKAGE_luci-app-lucky=y
+CONFIG_PACKAGE_luci-i18n-lucky-zh-cn=y
+EOF
+  else
+    disabled_pkgs+=("lucky" "luci-app-lucky" "luci-i18n-lucky-zh-cn")
+  fi
+
   # Modem stack — mutually exclusive Original vs QModem (resolved in
   # resolve_modem_stack). enable_modem_stack_config declares the kernel
   # modules + userspace tools + LUCI panel for whichever path is active.
@@ -1828,6 +1831,9 @@ EOF
   verify_enabled_pkg "IPsec LuCI" "luci-app-ipsec-vpnd" "$ENABLE_IPSEC"
   verify_enabled_pkg "IPsec zh-cn" "luci-i18n-ipsec-vpnd-zh-cn" "$ENABLE_IPSEC"
   verify_enabled_pkg "IPsec kmod" "kmod-ipsec" "$ENABLE_IPSEC"
+  verify_enabled_pkg "lucky" "lucky" "$ENABLE_LUCKY"
+  verify_enabled_pkg "lucky LuCI" "luci-app-lucky" "$ENABLE_LUCKY"
+  verify_enabled_pkg "lucky zh-cn" "luci-i18n-lucky-zh-cn" "$ENABLE_LUCKY"
   verify_enabled_pkg "Original Modem" "luci-app-modem" "$ENABLE_ORIGINAL_MODEM"
   verify_enabled_pkg "Original Modem zh-cn" "luci-i18n-modem-zh-cn" "$ENABLE_ORIGINAL_MODEM"
   # Modem kernel module verification — these MUST survive defconfig

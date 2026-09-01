@@ -77,6 +77,11 @@ on:
         required: false
         default: false
         type: boolean
+      enable_lucky:
+        description: '启用 lucky（端口转发/反向代理/DDNS/IPv4 STUN 内网穿透，第三方 feed，预编译二进制）'
+        required: false
+        default: true
+        type: boolean
       publish_release:
         description: '上传 Release（默认 true；PR 触发时始终跳过）'
         required: false
@@ -114,10 +119,6 @@ env:
   CONFIG_URL: https://raw.githubusercontent.com/padavanonly/immortalwrt-mt798x-6.6/refs/heads/mt798x-mt799x-6.6-mtwifi/defconfig/mt7987_mt7992.config
   SOURCE_DIR: immortalwrt
   TZ: Asia/Shanghai
-  GOPROXY: https://goproxy.cn,https://proxy.golang.org,direct
-  GOSUMDB: sum.golang.google.cn
-  DOWNLOAD_MIRROR: "https://mirrors.tuna.tsinghua.edu.cn/openwrt/sources;https://mirrors.ustc.edu.cn/openwrt/sources;https://mirrors.bfsu.edu.cn/openwrt/sources"
-  GITHUB_PROXY_PREFIXES: "https://ghfast.top/ https://gh-proxy.com/ https://gh.llkk.cc/"
 
 jobs:
   # ─── 覆盖性配置测试（与固件编译并行，不阻塞最终 Release）─────────────────
@@ -141,6 +142,7 @@ jobs:
             [enable_nikki]=true [enable_upnp]=true [enable_mosdns]=true [enable_dockerman]=false
             [enable_wireguard]=true [enable_dufs]=true [enable_ipsec]=true
             [enable_original_modem]=false [enable_qmodem]=true [enable_qmodem_next]=true [enable_qmodem_lua]=false
+            [enable_lucky]=true
             [run_config_coverage]=false [coverage_profile_set]=quick [full_build_smoke_profile]=''
           )
           declare -A manual=(
@@ -155,6 +157,7 @@ jobs:
             [enable_qmodem]='${{ github.event.inputs.enable_qmodem }}'
             [enable_qmodem_next]='${{ github.event.inputs.enable_qmodem_next }}'
             [enable_qmodem_lua]='${{ github.event.inputs.enable_qmodem_lua }}'
+            [enable_lucky]='${{ github.event.inputs.enable_lucky }}'
             [run_config_coverage]='${{ github.event.inputs.run_config_coverage }}'
             [coverage_profile_set]='${{ github.event.inputs.coverage_profile_set }}'
             [full_build_smoke_profile]='${{ github.event.inputs.full_build_smoke_profile }}'
@@ -219,6 +222,7 @@ jobs:
             [enable_nikki]=true [enable_upnp]=true [enable_mosdns]=true [enable_dockerman]=false
             [enable_wireguard]=true [enable_dufs]=true [enable_ipsec]=true
             [enable_original_modem]=false [enable_qmodem]=true [enable_qmodem_next]=true [enable_qmodem_lua]=false
+            [enable_lucky]=true
             [publish_release]=true
           )
           declare -A inputs=(
@@ -233,6 +237,7 @@ jobs:
             [enable_qmodem]='${{ github.event.inputs.enable_qmodem }}'
             [enable_qmodem_next]='${{ github.event.inputs.enable_qmodem_next }}'
             [enable_qmodem_lua]='${{ github.event.inputs.enable_qmodem_lua }}'
+            [enable_lucky]='${{ github.event.inputs.enable_lucky }}'
             [publish_release]='${{ github.event.inputs.publish_release }}'
           )
           for k in "${!defaults[@]}"; do
@@ -311,6 +316,7 @@ jobs:
           ENABLE_QMODEM: ${{ steps.features.outputs.enable_qmodem }}
           ENABLE_QMODEM_NEXT: ${{ steps.features.outputs.enable_qmodem_next }}
           ENABLE_QMODEM_LUA: ${{ steps.features.outputs.enable_qmodem_lua }}
+          ENABLE_LUCKY: ${{ steps.features.outputs.enable_lucky }}
         run: |
           set -euo pipefail
           export PATH="/usr/lib/ccache:$PATH"
@@ -362,6 +368,7 @@ jobs:
             - QModem:      ${{ steps.features.outputs.enable_qmodem }}
               - QModem-Next: ${{ steps.features.outputs.enable_qmodem_next }}
               - QModem-Lua:  ${{ steps.features.outputs.enable_qmodem_lua }}
+            - lucky:       ${{ steps.features.outputs.enable_lucky }}
           prerelease: false
           make_latest: true
           overwrite_files: true
